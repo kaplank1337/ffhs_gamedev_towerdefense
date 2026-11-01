@@ -1,6 +1,123 @@
 const STEP = 1 / 60;
 const MAX_FRAME_TIME = 0.25;
 
+// PVA 3: Rechtecke, Kollision, Wahrnehmung, Zustandsmaschine und Teilchen.
+// Alle Geschwindigkeiten sind Pixel pro Sekunde, alle Zeiten Sekunden.
+function touches(a, b) {
+  return a.x < b.x + b.size && b.x < a.x + a.size &&
+    a.y < b.y + b.size && b.y < a.y + a.size;
+}
+
+function moveWithCollisions(body, dx, dy, solids, grid) {
+  // Kleine Schritte verhindern auch bei schnellen Bewegungen das Durchtunneln.
+  const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / 4));
+  for (let i = 0; i < steps; i++) {
+    for (const [axis, delta] of [['x', dx / steps], ['y', dy / steps]]) {
+      body[axis] += delta;
+      for (const wall of solids) {
+        if (!touches(body, wall)) continue;
+        // Auf der bewegten Achse bis an die Wand zurueckschieben.
+        // Die andere Achse bleibt frei: Die Figur gleitet an der Wand entlang.
+        if (delta > 0) body[axis] = wall[axis] - body.size;
+        if (delta < 0) body[axis] = wall[axis] + wall.size;
+      }
+      const limit = axis === 'x' ? grid.width : grid.height;
+      body[axis] = Math.max(0, Math.min(limit - body.size, body[axis]));
+    }
+  }
+}
+
+// Wie PVA 3.7: Alle 10 Pixel einen Punkt auf der Sichtlinie pruefen.
+function blocksSight(a, b, wall) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const distance = Math.hypot(dx, dy);
+  if (distance === 0) return false;
+
+  for (let step = 0; step < distance; step += 10) {
+    const x = a.x + dx * step / distance;
+    const y = a.y + dy * step / distance;
+    if (x >= wall.x && x < wall.x + wall.size &&
+        y >= wall.y && y < wall.y + wall.size) return true;
+  }
+  return false;
+}
+
+function centerOf(body) {
+  return { x: body.x + body.size / 2, y: body.y + body.size / 2 };
+}
+
+function decideEnemy(state, distance, visible) {
+  if (state === 'march' && visible && distance < 150) return 'attack';
+  if (state === 'attack' && (!visible || distance > 210)) return 'march';
+  return state; // Hysterese: Zwischen 150 und 210 bleibt der Zustand erhalten.
+}
+
+class EnemyBrain {
+  constructor(game, pathFollow) {
+    this.game = game;
+    this.pathFollow = pathFollow;
+    this.state = 'march';
+    this.cooldown = 0.8;
+  }
+
+  update(entity, dt) {
+    const game = this.game;
+    const a = centerOf(entity);
+    const b = centerOf(game.player);
+    // Wahrnehmen -> Entscheiden -> Handeln. Rundumsicht passt zum Fernkaempfer.
+    const distance = Math.hypot(b.x - a.x, b.y - a.y);
+    const visible = !game.solids().some(wall => blocksSight(a, b, wall));
+    const next = decideEnemy(this.state, distance, visible);
+    if (next !== this.state) this.cooldown = 0.8; // Sichtbare Reaktionszeit.
+    this.state = next;
+    if (this.state === 'march') {
+      this.pathFollow.update(entity, dt, game.solids());
+    } else {
+      this.cooldown -= dt;
+      if (this.cooldown <= 0) {
+        game.shoot(entity, b.x - a.x, b.y - a.y, 'enemy');
+        this.cooldown = 1.2;
+      }
+    }
+  }
+}
+
+class Particles {
+  constructor() { this.items = []; }
+
+  burst(x, y, color, count = 16) {
+    for (let i = 0; i < count; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 35 + Math.random() * 100;
+      const life = 0.3 + Math.random() * 0.4;
+      this.items.push({ x, y, vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed, life, maxLife: life, color });
+    }
+  }
+
+  update(dt) {
+    for (const p of this.items) {
+      p.life -= dt;
+      p.vy += 100 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+    }
+    this.items = this.items.filter(p => p.life > 0);
+  }
+
+  render(ctx) {
+    ctx.save();
+    for (const p of this.items) {
+      ctx.globalAlpha = p.life / p.maxLife;
+      ctx.fillStyle = p.color;
+      ctx.fillRect(p.x - 2, p.y - 2, 4, 4);
+    }
+    ctx.restore();
+  }
+}
+
+
 class Grid {
   constructor(cols, rows, tileSize) {
     this.cols = cols;
@@ -61,7 +178,7 @@ class PathFollow {
     this.waypointIndex = 1; // Der Gegner startet bereits auf Wegpunkt 0.
   }
 
-  update(entity, dt) {
+  update(entity, dt, solids = []) {
     if (this.waypointIndex >= this.path.length) {
       const [col, row] = this.path[0];
       const start = this.grid.toPixelCenter(col, row);
@@ -83,43 +200,40 @@ class PathFollow {
     const distance = Math.hypot(dx, dy);
     const step = this.speed * dt;
 
-    if (distance <= step) {
-      // Genau am Wegpunkt stoppen, statt daran vorbeizulaufen.
-      entity.x = targetX;
-      entity.y = targetY;
+    if (distance > 0) {
+      // Hoechstens bis zum Wegpunkt bewegen und dabei Waende beachten.
+      const travel = Math.min(step, distance);
+      moveWithCollisions(entity, dx / distance * travel,
+        dy / distance * travel, solids, this.grid);
+    }
+    // Erst weiterschalten, wenn der Wegpunkt wirklich erreicht ist.
+    if (Math.hypot(targetX - entity.x, targetY - entity.y) < 0.01) {
       this.waypointIndex += 1;
-    } else {
-      entity.x += (dx / distance) * step;
-      entity.y += (dy / distance) * step;
     }
   }
 }
 
 class PlayerControl {
-  constructor(grid, moves) {
-    this.grid = grid;
-    this.moves = moves;
-  }
+  constructor(game) { this.game = game; }
 
-  update(entity) {
-    // Jeden gesammelten Tastendruck genau einmal verarbeiten.
-    for (const move of this.moves) {
-      const col = entity.col + move.col;
-      const row = entity.row + move.row;
-      if (this.grid.inBounds(col, row)) {
-        entity.col = col;
-        entity.row = row;
-      }
+  update(entity, dt) {
+    const game = this.game;
+    const keys = game.keys;
+    const dx = Number(keys.has('d') || keys.has('arrowright')) -
+      Number(keys.has('a') || keys.has('arrowleft'));
+    const dy = Number(keys.has('s') || keys.has('arrowdown')) -
+      Number(keys.has('w') || keys.has('arrowup'));
+    const length = Math.hypot(dx, dy);
+    if (length > 0) {
+      game.facing = { x: dx / length, y: dy / length };
+      moveWithCollisions(entity, dx / length * 150 * dt,
+        dy / length * 150 * dt, game.solids(), game.grid);
     }
-    this.moves.length = 0;
-
-    // Die Pixelposition folgt ausschliesslich dem logischen Rasterfeld.
-    const center = this.grid.toPixelCenter(entity.col, entity.row);
-    entity.x = center.x - entity.size / 2;
-    entity.y = center.y - entity.size / 2;
-    // Die Simulationsposition springt sofort; EasedPosition glaettet nur die Darstellung.
-    entity.prevX = entity.x;
-    entity.prevY = entity.y;
+    game.shotCooldown = Math.max(0, game.shotCooldown - dt);
+    if (keys.has(' ') && game.shotCooldown === 0) {
+      game.shoot(entity, game.facing.x, game.facing.y, 'player');
+      game.shotCooldown = 0.3;
+    }
   }
 }
 
@@ -197,26 +311,6 @@ class TowerSprite {
   }
 }
 
-// Reiner Darstellungszustand: schreibt niemals in die Entity zurueck.
-class EasedPosition {
-  constructor(x, y, rate = 16) {
-    this.drawX = x;
-    this.drawY = y;
-    this.rate = rate;
-  }
-
-  updatePresentation(entity, dt) {
-    const weight = 1 - Math.exp(-this.rate * dt);
-    this.drawX += (entity.x - this.drawX) * weight;
-    this.drawY += (entity.y - this.drawY) * weight;
-    // Die exponentielle Annaeherung endet sonst mathematisch nie ganz.
-    if (Math.hypot(entity.x - this.drawX, entity.y - this.drawY) < 0.05) {
-      this.drawX = entity.x;
-      this.drawY = entity.y;
-    }
-  }
-}
-
 class SpriteAnimation {
   constructor(color, frameDuration = 0.1) {
     this.sheet = createSpriteSheet(color);
@@ -287,31 +381,15 @@ class Entity {
     for (const component of this.components) {
       if (component.update) component.update(this, dt);
     }
-    // Nur Darstellungszustand aktualisieren, nachdem die Bewegung feststeht.
-    const presentation = this.components.find(component => component.updatePresentation);
-    if (!presentation) {
-      for (const component of this.components) {
-        if (component.updateAnimation) component.updateAnimation(this, dt, oldX, oldY);
-      }
+    for (const component of this.components) {
+      if (component.updateAnimation) component.updateAnimation(this, dt, oldX, oldY);
     }
   }
 
-  render(ctx, alpha, renderDt = 0) {
-    let drawX = this.prevX + (this.x - this.prevX) * alpha;
-    let drawY = this.prevY + (this.y - this.prevY) * alpha;
+  render(ctx, alpha) {
+    const drawX = this.prevX + (this.x - this.prevX) * alpha;
+    const drawY = this.prevY + (this.y - this.prevY) * alpha;
     const renderer = this.components.find(component => component.render);
-    const presentation = this.components.find(component => component.updatePresentation);
-    if (presentation) {
-      const oldDrawX = presentation.drawX;
-      const oldDrawY = presentation.drawY;
-      presentation.updatePresentation(this, renderDt);
-      drawX = presentation.drawX;
-      drawY = presentation.drawY;
-      // Der Player animiert waehrend des sichtbaren Gleitens.
-      if (renderer && renderer.animateMotion) {
-        renderer.animateMotion(drawX - oldDrawX, drawY - oldDrawY, renderDt);
-      }
-    }
     if (renderer) {
       renderer.render(ctx, this, drawX, drawY);
     } else {
@@ -327,7 +405,7 @@ class Game {
     this.ctx = canvas.getContext('2d');
     this.grid = new Grid(cols, rows, tileSize);
     this.entities = [];
-    this.playerMoves = [];
+    this.keys = new Set();
     this.towers = new Map();
     this.lastTime = 0;
     this.accumulator = 0;
@@ -359,13 +437,30 @@ class Game {
   }
 
   _createScene() {
-    const playerControl = new PlayerControl(this.grid, this.playerMoves);
-    const player = new Entity(0, 0, this.grid.tileSize * 0.8, '#c8102e').add(playerControl);
-    player.col = Math.min(2, this.grid.cols - 1);
-    player.row = Math.floor(this.grid.rows / 2);
-    playerControl.update(player);
-    player.add(new EasedPosition(player.x, player.y));
-    player.add(new SpriteAnimation(player.color));
+    this.entities = [];
+    this.towers.clear();
+    this.keys.clear();
+    this.facing = { x: 1, y: 0 };
+    this.shotCooldown = 0;
+    this.invulnerable = 0;
+    this.score = 0;
+    this.health = 5;
+    this.projectiles = [];
+    this.particles = new Particles();
+    this.message = 'Sammle Kristalle und finde den grünen Schalter.';
+    const tile = (col, row) => ({
+      x: col * this.grid.tileSize, y: row * this.grid.tileSize, size: this.grid.tileSize,
+    });
+    this.walls = [[5, 3], [5, 4], [5, 6], [5, 7], [9, 3], [10, 3], [11, 3]]
+      .map(([col, row]) => tile(col, row));
+    this.gate = { ...tile(5, 5), open: false };
+    this.switch = { x: 140, y: 260, size: 24, active: false };
+    this.pickups = [[3, 4], [7, 6], [11, 7]].map(([col, row]) => ({
+      x: col * 40 + 12, y: row * 40 + 12, size: 16, collected: false,
+    }));
+    const player = new Entity(84, 204, 32, '#c8102e')
+      .add(new PlayerControl(this)).add(new SpriteAnimation('#c8102e'));
+    this.player = player;
 
     this.enemyPath = [
       [0, 2],
@@ -421,7 +516,11 @@ class Game {
       start.y - enemySize / 2,
       enemySize,
       '#5b6472',
-    ).add(new PathFollow(this.grid, this.enemyPath, this.grid.tileSize * 2));
+    );
+    this.enemy = enemy;
+    this.enemyHealth = 3;
+    this.enemyBrain = new EnemyBrain(this, new PathFollow(this.grid, this.enemyPath, 80));
+    enemy.add(this.enemyBrain);
 
     enemy.add(new SpriteAnimation(enemy.color));
     this.entities.push(player, enemy);
@@ -430,38 +529,20 @@ class Game {
   _registerInput() {
     window.addEventListener('keydown', this._onKeyDown);
     this.canvas.addEventListener('click', this._onClick);
+    window.addEventListener('keyup', event => this.keys.delete(event.key.toLowerCase()));
+    window.addEventListener('blur', () => this.keys.clear());
+    document.addEventListener('visibilitychange', () => this.keys.clear());
   }
 
   _onKeyDown(event) {
-    let move;
-    switch (event.key) {
-      case 'ArrowLeft':
-      case 'a':
-      case 'A':
-        move = { col: -1, row: 0 };
-        break;
-      case 'ArrowRight':
-      case 'd':
-      case 'D':
-        move = { col: 1, row: 0 };
-        break;
-      case 'ArrowUp':
-      case 'w':
-      case 'W':
-        move = { col: 0, row: -1 };
-        break;
-      case 'ArrowDown':
-      case 's':
-      case 'S':
-        move = { col: 0, row: 1 };
-        break;
-      default:
-        return;
-    }
+    const key = event.key.toLowerCase();
+    if (!['w', 'a', 's', 'd', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown', ' ', 'r'].includes(key)) return;
     event.preventDefault();
-    // Auto-Repeat ignorieren; schnelle einzelne Tastendruecke bleiben erhalten.
-    if (event.repeat) return;
-    this.playerMoves.push(move);
+    if (key === 'r') {
+      if (!event.repeat) this._createScene();
+      return;
+    }
+    this.keys.add(key);
   }
 
   _onClick(event) {
@@ -478,18 +559,144 @@ class Game {
       if (index >= 0) this.entities.splice(index, 1);
       return;
     }
+    const cell = { x: col * this.grid.tileSize, y: row * this.grid.tileSize, size: this.grid.tileSize };
+    // Weg und Interaktionen bleiben erreichbar; nie in einer Figur bauen.
+    if (this.enemyPath.some(([c, r]) => c === col && r === row) ||
+      [...this.solids(), this.player, this.enemy, this.switch,
+        ...this.pickups.filter(item => !item.collected)].some(body => touches(cell, body))) {
+      this.message = 'Hier nicht bauen: Weg, Hindernis oder belegtes Feld.';
+      return;
+    }
     const center = this.grid.toPixelCenter(col, row);
     const towerSize = this.grid.tileSize * 0.8;
     const tower = new Entity(center.x - towerSize / 2, center.y - towerSize / 2, towerSize, '#ff7a18').add(new TowerSprite());
+    tower.shotCooldown = 0;
     this.towers.set(key, tower);
     this.entities.push(tower);
   }
 
+  solids() {
+    return [...this.walls, ...this.towers.values(), ...(this.gate.open ? [] : [this.gate])];
+  }
+
+  shoot(entity, dx, dy, owner) {
+    const length = Math.hypot(dx, dy) || 1;
+    const center = centerOf(entity);
+    this.projectiles.push({ x: center.x - 3, y: center.y - 3, size: 6,
+      vx: dx / length * 320, vy: dy / length * 320, owner, life: 3 });
+  }
+
+  updateTowers(dt) {
+    const target = centerOf(this.enemy);
+    for (const tower of this.towers.values()) {
+      tower.shotCooldown = Math.max(0, tower.shotCooldown - dt);
+      const origin = centerOf(tower);
+      const distance = Math.hypot(target.x - origin.x, target.y - origin.y);
+      if (distance > this.grid.tileSize * 4 || tower.shotCooldown > 0) continue;
+      // Turmschuesse verfolgen den Gegner ohne Zeitlimit und ignorieren Mauern.
+      this.projectiles.push({ x: origin.x - 3, y: origin.y - 3,
+        size: 6, owner: 'tower', life: Infinity });
+      tower.shotCooldown = 1;
+    }
+  }
+
+  updateTowerShot(shot, dt) {
+    const target = centerOf(this.enemy);
+    const origin = centerOf(shot);
+    const dx = target.x - origin.x;
+    const dy = target.y - origin.y;
+    const distance = Math.hypot(dx, dy);
+    const step = 320 * dt; // Schneller als der Gegner (80 Pixel/Sekunde).
+    if (distance <= step) {
+      // Am Ziel treffen, statt daran vorbeizufliegen oder durch null zu teilen.
+      shot.life = 0;
+      this.particles.burst(target.x, target.y, '#ff9b28');
+      this.damageEnemy();
+    } else {
+      shot.x += dx / distance * step;
+      shot.y += dy / distance * step;
+    }
+  }
+
+  damageEnemy() {
+    this.enemyHealth--;
+    if (this.enemyHealth === 0) {
+      this.score += 10;
+      this.message = 'Gegner besiegt! +10 Punkte. Ein neuer Gegner kommt.';
+      this.resetEnemy();
+    }
+  }
+
+  resetEnemy() {
+    // Der naechste Gegner darf keine noch fliegenden Zielgeschosse erben.
+    for (const shot of this.projectiles) {
+      if (shot.owner === 'tower') shot.life = 0;
+    }
+    const start = this.grid.toPixelCenter(...this.enemyPath[0]);
+    this.enemy.x = start.x - this.enemy.size / 2;
+    this.enemy.y = start.y - this.enemy.size / 2;
+    this.enemy.savePreviousState();
+    this.enemyHealth = 3;
+    this.enemyBrain.pathFollow.waypointIndex = 1;
+    this.enemyBrain.state = 'march';
+    this.enemyBrain.cooldown = 0.8;
+  }
+
+  updateProjectiles(dt) {
+    for (const shot of this.projectiles) {
+      if (shot.life <= 0) continue;
+      if (shot.owner === 'tower') {
+        this.updateTowerShot(shot, dt);
+        continue;
+      }
+      shot.life -= dt;
+      const steps = Math.max(1, Math.ceil(Math.hypot(shot.vx, shot.vy) * dt / 4));
+      for (let i = 0; i < steps && shot.life > 0; i++) {
+        shot.x += shot.vx * dt / steps;
+        shot.y += shot.vy * dt / steps;
+        const wall = this.solids().some(body => touches(shot, body));
+        const target = shot.owner === 'player' ? this.enemy : this.player;
+        const hit = !wall && touches(shot, target);
+        if (wall || hit) {
+          shot.life = 0;
+          this.particles.burst(shot.x, shot.y, wall ? '#8795a1' : '#ff9b28');
+          if (hit && shot.owner === 'player') {
+            this.damageEnemy();
+          } else if (hit && this.invulnerable <= 0) {
+            this.health--;
+            this.invulnerable = 1;
+            this.message = this.health > 0 ? 'Getroffen! Nutze die Mauern als Deckung.' : 'Besiegt – R startet neu.';
+          }
+        }
+      }
+    }
+    this.projectiles = this.projectiles.filter(shot => shot.life > 0);
+  }
+
   update(dt) {
+    this.particles.update(dt);
+    if (this.health <= 0) return;
+    this.invulnerable = Math.max(0, this.invulnerable - dt);
     for (const entity of this.entities) {
       entity.savePreviousState();
       entity.simulate(dt);
     }
+    for (const item of this.pickups) {
+      if (item.collected || !touches(this.player, item)) continue;
+      item.collected = true;
+      this.score += 5;
+      const center = centerOf(item);
+      this.particles.burst(center.x, center.y, '#16a085');
+      this.message = 'Kristall aufgenommen! +5 Punkte.';
+    }
+    if (!this.switch.active && touches(this.player, this.switch)) {
+      this.switch.active = true;
+      this.gate.open = true;
+      this.message = 'Schalter aktiviert: Das Tor ist offen.';
+      this.particles.burst(this.switch.x + 12, this.switch.y + 12, '#16a085');
+    }
+    this.updateTowers(dt);
+    this.updateProjectiles(dt);
   }
 
   render(alpha, renderDt = 0) {
@@ -502,8 +709,53 @@ class Game {
       this.ctx.fillRect(col * tileSize, row * tileSize, tileSize, tileSize);
     }
     this.grid.draw(this.ctx);
+    for (const wall of this.walls) {
+      this.ctx.fillStyle = '#526473';
+      this.ctx.fillRect(wall.x, wall.y, wall.size, wall.size);
+      this.ctx.strokeStyle = '#bac5ca';
+      this.ctx.strokeRect(wall.x + 3, wall.y + 3, wall.size - 6, wall.size - 6);
+    }
+    this.ctx.fillStyle = this.switch.active ? '#166b51' : '#57ce98';
+    this.ctx.fillRect(this.switch.x, this.switch.y, this.switch.size, this.switch.size);
+    this.ctx.fillStyle = '#fff';
+    this.ctx.font = '16px monospace';
+    this.ctx.fillText('S', this.switch.x + 7, this.switch.y + 18);
+    if (!this.gate.open) {
+      this.ctx.fillStyle = '#c18c37';
+      this.ctx.fillRect(this.gate.x, this.gate.y, this.gate.size, this.gate.size);
+      this.ctx.fillStyle = '#fff';
+      this.ctx.fillText('TOR', this.gate.x + 5, this.gate.y + 25);
+    }
+    for (const item of this.pickups) {
+      if (item.collected) continue;
+      this.ctx.fillStyle = '#16a085';
+      this.ctx.beginPath();
+      this.ctx.moveTo(item.x + 8, item.y);
+      this.ctx.lineTo(item.x + 16, item.y + 8);
+      this.ctx.lineTo(item.x + 8, item.y + 16);
+      this.ctx.lineTo(item.x, item.y + 8);
+      this.ctx.fill();
+    }
     for (const entity of this.entities) entity.render(this.ctx, alpha, renderDt);
+    for (const shot of this.projectiles) {
+      this.ctx.fillStyle = shot.owner === 'tower' ? '#ff7a18' :
+        shot.owner === 'player' ? '#245ac4' : '#db402d';
+      this.ctx.fillRect(shot.x, shot.y, shot.size, shot.size);
+    }
+    this.particles.render(this.ctx); // Effekte ueber Welt/Figuren, unter dem HUD.
+    this.ctx.fillStyle = this.enemyBrain.state === 'attack' ? '#c8102e' : '#263238';
+    this.ctx.font = '11px monospace';
+    this.ctx.fillText(`${this.enemyBrain.state} ${this.enemyHealth}/3`, this.enemy.x, this.enemy.y - 6);
+    const aim = centerOf(this.player);
+    this.ctx.strokeStyle = '#c8102e';
+    this.ctx.beginPath();
+    this.ctx.moveTo(aim.x, aim.y);
+    this.ctx.lineTo(aim.x + this.facing.x * 23, aim.y + this.facing.y * 23);
+    this.ctx.stroke();
     this._renderDebugOverlay();
+    const status = `Leben: ${this.health}/5 · Punkte: ${this.score} · Tor: ${this.gate.open ? 'offen' : 'zu'} · ${this.message}`;
+    const statusElement = document.getElementById('status');
+    if (statusElement.textContent !== status) statusElement.textContent = status;
   }
 
   _renderDebugOverlay() {

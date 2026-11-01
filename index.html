@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Tower Defense – Fundament</title>
+  <title>Tower Defense – PVA 3</title>
   <style>
     html,
     body {
@@ -20,7 +20,9 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      height: 100%;
+      min-height: 100%;
+      flex-direction: column;
+      gap: 16px;
       padding: 16px;
       box-sizing: border-box;
     }
@@ -34,9 +36,7 @@
     }
 
     .controls {
-      position: fixed;
-      top: 12px;
-      left: 12px;
+      max-width: 616px;
       background: rgba(255, 255, 255, 0.95);
       padding: 10px 12px;
       border-radius: 6px;
@@ -49,8 +49,9 @@
 
 <body>
   <div class="app">
+    <h1 style="font-size:22px;margin:0">Tower Defense · PVA 3</h1>
     <canvas id="gameCanvas" width="640" height="400" aria-label="Spielbrett"></canvas>
-  </div>
+  <p id="status" style="max-width:640px;margin:0" aria-live="polite"></p>
 
   <div class="controls">
     Grid:
@@ -62,13 +63,17 @@
     <br><br>
     Steuerung:
     <br>
-    WASD / Pfeiltasten
+    WASD / Pfeiltasten halten: bewegen · Leertaste: schiessen · R: Neustart
     <br><br>
     Klick:
     <br>
-    Turm platzieren / entfernen
+    Turm platzieren / entfernen · feuert automatisch innerhalb von 4 Feldern.
+    <br>Orange Turmschüsse verfolgen ihr Ziel und fliegen durch Hindernisse.
+    <br>Grüne Kristalle sammeln · S betreten: Tor öffnen · Mauern als Deckung nutzen.
+    <br>Der Gegner schiesst bei Sichtkontakt. Sein Zustand steht über der Figur.
   </div>
 
+  </div>
   <script defer src="./game.js"></script>
 </body>
 </html>
