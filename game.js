@@ -1,5 +1,18 @@
 const STEP = 1 / 60;
 const MAX_FRAME_TIME = 0.25;
+const ENEMY_TYPES = {
+  raider: { name: 'Plünderer', health: 3, speed: 80, size: 0.6, color: '#596a53', gold: 2, shoots: true },
+  runner: { name: 'Läufer', health: 2, speed: 120, size: 0.48, color: '#794b97', gold: 2, retreats: true },
+  guard: { name: 'Schildwache', health: 5, speed: 64, size: 0.72, color: '#275d82', gold: 5, shielded: true },
+};
+const WAVES = [
+  { types: ['raider', 'runner', 'raider'], interval: 1.8 },
+  { types: ['runner', 'guard', 'raider', 'runner', 'guard'], interval: 1.6 },
+  { types: ['guard', 'runner', 'guard', 'raider', 'guard', 'runner', 'guard'], interval: 1.4 },
+];
+const START_GOLD = 20;
+const TOWER_COST = 10;
+const PLAYER_HEALTH = 5;
 
 // PVA 3: Rechtecke, Kollision, Wahrnehmung, Zustandsmaschine und Teilchen.
 // Alle Geschwindigkeiten sind Pixel pro Sekunde, alle Zeiten Sekunden.
@@ -59,25 +72,55 @@ class EnemyBrain {
     this.pathFollow = pathFollow;
     this.state = 'march';
     this.cooldown = 0.8;
+    this.attackTime = 0;
+    this.marchTime = 0;
+    this.retreatTime = 0;
+  }
+
+  startRetreat() {
+    this.state = 'retreat';
+    this.retreatTime = 0.36;
   }
 
   update(entity, dt) {
     const game = this.game;
+    const obstacles = game.solids();
+    if (this.state === 'retreat') {
+      this.pathFollow.retreat(entity, dt, obstacles);
+      this.retreatTime -= dt;
+      if (this.retreatTime <= 0) this.state = 'march';
+      return;
+    }
+    if (!entity.type.shoots || this.marchTime > 0) {
+      this.marchTime = Math.max(0, this.marchTime - dt);
+      this.pathFollow.update(entity, dt, obstacles);
+      return;
+    }
+
     const a = centerOf(entity);
     const b = centerOf(game.player);
     // Wahrnehmen -> Entscheiden -> Handeln. Rundumsicht passt zum Fernkaempfer.
     const distance = Math.hypot(b.x - a.x, b.y - a.y);
-    const visible = !game.solids().some(wall => blocksSight(a, b, wall));
+    const visible = !obstacles.some(wall => blocksSight(a, b, wall));
     const next = decideEnemy(this.state, distance, visible);
-    if (next !== this.state) this.cooldown = 0.8; // Sichtbare Reaktionszeit.
+    if (next !== this.state) {
+      this.cooldown = 0.8; // Sichtbare Reaktionszeit.
+      this.attackTime = 0;
+    }
     this.state = next;
     if (this.state === 'march') {
-      this.pathFollow.update(entity, dt, game.solids());
+      this.pathFollow.update(entity, dt, obstacles);
     } else {
+      this.attackTime += dt;
       this.cooldown -= dt;
       if (this.cooldown <= 0) {
         game.shoot(entity, b.x - a.x, b.y - a.y, 'enemy');
         this.cooldown = 1.2;
+      }
+      // Auch an einer Deckung vorbei weiterlaufen, damit keine Welle stehen bleibt.
+      if (this.attackTime >= 2.4) {
+        this.state = 'march';
+        this.marchTime = 2.4;
       }
     }
   }
@@ -179,26 +222,28 @@ class PathFollow {
   }
 
   update(entity, dt, solids = []) {
-    if (this.waypointIndex >= this.path.length) {
-      const [col, row] = this.path[0];
-      const start = this.grid.toPixelCenter(col, row);
-      entity.x = start.x - entity.size / 2;
-      entity.y = start.y - entity.size / 2;
-      // Beim Neustart nicht quer durch das Spielfeld interpolieren.
-      entity.prevX = entity.x;
-      entity.prevY = entity.y;
-      this.waypointIndex = 1;
-      return;
+    if (this.waypointIndex >= this.path.length) return;
+    // Erst weiterschalten, wenn der Wegpunkt wirklich erreicht ist.
+    if (this.moveToward(entity, this.path[this.waypointIndex], this.speed * dt, solids)) {
+      this.waypointIndex += 1;
     }
+  }
 
-    const [col, row] = this.path[this.waypointIndex];
+  retreat(entity, dt, solids) {
+    // Die bereits gelaufenen Felder bieten auch rueckwaerts einen freien Weg.
+    const previous = this.path[this.waypointIndex - 1];
+    if (this.moveToward(entity, previous, this.speed * dt, solids) && this.waypointIndex > 1) {
+      this.waypointIndex -= 1;
+    }
+  }
+
+  moveToward(entity, [col, row], step, solids) {
     const center = this.grid.toPixelCenter(col, row);
     const targetX = center.x - entity.size / 2;
     const targetY = center.y - entity.size / 2;
     const dx = targetX - entity.x;
     const dy = targetY - entity.y;
     const distance = Math.hypot(dx, dy);
-    const step = this.speed * dt;
 
     if (distance > 0) {
       // Hoechstens bis zum Wegpunkt bewegen und dabei Waende beachten.
@@ -206,10 +251,7 @@ class PathFollow {
       moveWithCollisions(entity, dx / distance * travel,
         dy / distance * travel, solids, this.grid);
     }
-    // Erst weiterschalten, wenn der Wegpunkt wirklich erreicht ist.
-    if (Math.hypot(targetX - entity.x, targetY - entity.y) < 0.01) {
-      this.waypointIndex += 1;
-    }
+    return Math.hypot(targetX - entity.x, targetY - entity.y) < 0.01;
   }
 }
 
@@ -322,12 +364,7 @@ class SpriteAnimation {
   }
 
   updateAnimation(entity, dt, oldX, oldY) {
-    const dx = entity.x - oldX;
-    const dy = entity.y - oldY;
-    // PathFollow setzt beim Neustart auch prevX/prevY auf die Startposition.
-    const restarted = entity.col === undefined &&
-      entity.x === entity.prevX && entity.y === entity.prevY;
-    this.animateMotion(restarted ? 0 : dx, restarted ? 0 : dy, dt);
+    this.animateMotion(entity.x - oldX, entity.y - oldY, dt);
   }
 
   animateMotion(dx, dy, dt) {
@@ -400,16 +437,18 @@ class Entity {
 }
 
 class Game {
-  constructor({ canvas, cols = 16, rows = 10, tileSize = 40 } = {}) {
+  constructor({ canvas, seed = DEFAULT_LEVEL_SEED } = {}) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
-    this.grid = new Grid(cols, rows, tileSize);
+    this.grid = new Grid(LEVEL_COLS, LEVEL_ROWS, LEVEL_TILE_SIZE);
+    this.level = generateLevel(seed);
     this.entities = [];
     this.keys = new Set();
     this.towers = new Map();
     this.lastTime = 0;
     this.accumulator = 0;
     this.running = false;
+    this.showDebug = false;
     this.debug = { dt: 0, alpha: 0, fps: 0, frames: 0, fpsLast: 0 };
     this._loop = this._loop.bind(this);
     this._onClick = this._onClick.bind(this);
@@ -429,11 +468,14 @@ class Game {
 
   _setupCanvas() {
     const dpr = window.devicePixelRatio || 1;
-    this.canvas.style.width = `${this.grid.width}px`;
-    this.canvas.style.height = `${this.grid.height}px`;
     this.canvas.width = Math.round(this.grid.width * dpr);
     this.canvas.height = Math.round(this.grid.height * dpr);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  setSeed(seed) {
+    this.level = generateLevel(seed);
+    this._createScene();
   }
 
   _createScene() {
@@ -444,86 +486,89 @@ class Game {
     this.shotCooldown = 0;
     this.invulnerable = 0;
     this.score = 0;
-    this.health = 5;
+    this.health = PLAYER_HEALTH;
+    this.gold = START_GOLD;
+    this.phase = 'setup';
+    this.wave = 0;
+    this.remainingToSpawn = 0;
+    this.spawnTimer = 0;
+    this.enemies = [];
     this.projectiles = [];
     this.particles = new Particles();
-    this.message = 'Sammle Kristalle und finde den grünen Schalter.';
-    const tile = (col, row) => ({
-      x: col * this.grid.tileSize, y: row * this.grid.tileSize, size: this.grid.tileSize,
-    });
-    this.walls = [[5, 3], [5, 4], [5, 6], [5, 7], [9, 3], [10, 3], [11, 3]]
-      .map(([col, row]) => tile(col, row));
-    this.gate = { ...tile(5, 5), open: false };
-    this.switch = { x: 140, y: 260, size: 24, active: false };
-    this.pickups = [[3, 4], [7, 6], [11, 7]].map(([col, row]) => ({
-      x: col * 40 + 12, y: row * 40 + 12, size: 16, collected: false,
-    }));
-    const player = new Entity(84, 204, 32, '#c8102e')
+    this.message = 'Baue Türme, sammle Kristalle und starte am grünen Schalter.';
+    const { path, playerStart, walls, gate, switchTile, pickups } = this.level;
+    const tileSize = this.grid.tileSize;
+    const onTile = ([col, row], size) => {
+      const center = this.grid.toPixelCenter(col, row);
+      return { x: center.x - size / 2, y: center.y - size / 2, size };
+    };
+    this.walls = walls.map(tile => onTile(tile, tileSize));
+    this.gate = { ...onTile(gate, tileSize), open: false };
+    this.switch = { ...onTile(switchTile, tileSize * 0.6), active: false };
+    this.pickups = pickups.map(tile => ({ ...onTile(tile, tileSize * 0.4), collected: false }));
+
+    const start = onTile(playerStart, tileSize * 0.8);
+    const player = new Entity(start.x, start.y, start.size, '#c8102e')
       .add(new PlayerControl(this)).add(new SpriteAnimation('#c8102e'));
     this.player = player;
+    this.enemyPath = path;
+    this.entities.push(player);
+  }
 
-    this.enemyPath = [
-      [0, 2],
-      [1, 2],
-      [2, 2],
-      [3, 2],
-      [4, 2],
-      [5, 2],
-      [6, 2],
-      [7, 2],
-      [8, 2],
-      [9, 2],
-      [10, 2],
-      [11, 2],
-      [12, 2],
-      [13, 2],
-      [13, 3],
-      [13, 4],
-      [13, 5],
-      [12, 5],
-      [11, 5],
-      [10, 5],
-      [9, 5],
-      [8, 5],
-      [7, 5],
-      [6, 5],
-      [5, 5],
-      [4, 5],
-      [3, 5],
-      [2, 5],
-      [2, 6],
-      [2, 7],
-      [2, 8],
-      [3, 8],
-      [4, 8],
-      [5, 8],
-      [6, 8],
-      [7, 8],
-      [8, 8],
-      [9, 8],
-      [10, 8],
-      [11, 8],
-      [12, 8],
-      [13, 8],
-      [14, 8],
-      [15, 8],
-    ];
-    const [startCol, startRow] = this.enemyPath[0];
-    const start = this.grid.toPixelCenter(startCol, startRow);
-    const enemySize = this.grid.tileSize * 0.6;
-    const enemy = new Entity(
-      start.x - enemySize / 2,
-      start.y - enemySize / 2,
-      enemySize,
-      '#5b6472',
-    );
-    this.enemy = enemy;
-    this.enemyHealth = 3;
-    this.enemyBrain = new EnemyBrain(this, new PathFollow(this.grid, this.enemyPath, 80));
-    enemy.add(this.enemyBrain);
+  _spawnEnemy(type) {
+    const start = this.grid.toPixelCenter(...this.enemyPath[0]);
+    const size = this.grid.tileSize * type.size;
+    const enemy = new Entity(start.x - size / 2, start.y - size / 2, size, type.color);
+    enemy.type = type;
+    enemy.health = type.health;
+    enemy.shielded = Boolean(type.shielded);
+    enemy.active = true;
+    enemy.brain = new EnemyBrain(this, new PathFollow(this.grid, this.enemyPath, type.speed));
+    enemy.add(enemy.brain).add(new SpriteAnimation(enemy.color));
+    this.enemies.push(enemy);
+    this.entities.push(enemy);
+    return enemy;
+  }
 
-    enemy.add(new SpriteAnimation(enemy.color));
-    this.entities.push(player, enemy);
+  _startWave(delay) {
+    this.phase = 'defending';
+    this.wave++;
+    this.remainingToSpawn = WAVES[this.wave - 1].types.length;
+    this.spawnTimer = delay;
+    this.message = 'Verteidige das Ziel am rechten Rand.';
+  }
+
+  _updateWave(dt) {
+    const wave = WAVES[this.wave - 1];
+    if (this.remainingToSpawn > 0) {
+      this.spawnTimer -= dt;
+      if (this.spawnTimer <= 1e-9) {
+        const type = wave.types[wave.types.length - this.remainingToSpawn];
+        this._spawnEnemy(ENEMY_TYPES[type]);
+        this.remainingToSpawn--;
+        this.spawnTimer = wave.interval;
+      }
+    } else if (this.enemies.length === 0) {
+      this.projectiles.length = 0;
+      if (this.wave === WAVES.length) this._finishRound('won');
+      else this._startWave(4);
+    }
+  }
+
+  _roundFinished() {
+    return this.phase === 'won' || this.phase === 'lost';
+  }
+
+  _finishRound(result) {
+    this.phase = result;
+    this.keys.clear();
+    this.message = result === 'won' ? 'Alle Wellen überstanden.' : 'Keine Leben mehr.';
+  }
+
+  _loseLife(message) {
+    this.health--;
+    this.message = message;
+    if (this.health === 0) this._finishRound('lost');
   }
 
   _registerInput() {
@@ -536,16 +581,22 @@ class Game {
 
   _onKeyDown(event) {
     const key = event.key.toLowerCase();
-    if (!['w', 'a', 's', 'd', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown', ' ', 'r'].includes(key)) return;
+    if (event.target?.closest?.('input, button')) return;
+    if (!['w', 'a', 's', 'd', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown', ' ', 'r', 'g'].includes(key)) return;
     event.preventDefault();
     if (key === 'r') {
       if (!event.repeat) this._createScene();
       return;
     }
-    this.keys.add(key);
+    if (key === 'g') {
+      if (!event.repeat) this.showDebug = !this.showDebug;
+      return;
+    }
+    if (!this._roundFinished()) this.keys.add(key);
   }
 
   _onClick(event) {
+    if (this._roundFinished()) return;
     const rect = this.canvas.getBoundingClientRect();
     const x = (event.clientX - rect.left) * (this.grid.width / rect.width);
     const y = (event.clientY - rect.top) * (this.grid.height / rect.height);
@@ -557,15 +608,29 @@ class Game {
       this.towers.delete(key);
       const index = this.entities.indexOf(existingTower);
       if (index >= 0) this.entities.splice(index, 1);
+      this.message = 'Turm entfernt. Keine Erstattung.';
       return;
     }
     const cell = { x: col * this.grid.tileSize, y: row * this.grid.tileSize, size: this.grid.tileSize };
-    // Weg und Interaktionen bleiben erreichbar; nie in einer Figur bauen.
     if (this.enemyPath.some(([c, r]) => c === col && r === row) ||
-      [...this.solids(), this.player, this.enemy, this.switch,
+      [...this.solids(), this.player, ...this.enemies, this.switch,
         ...this.pickups.filter(item => !item.collected)].some(body => touches(cell, body))) {
       this.message = 'Hier nicht bauen: Weg, Hindernis oder belegtes Feld.';
       return;
+    }
+    if (this.gold < TOWER_COST) {
+      this.message = `Ein Turm kostet ${TOWER_COST} Gold.`;
+      return;
+    }
+    // In der Vorbereitung muss der Schalter auch nach dem Bau erreichbar bleiben.
+    if (!this.gate.open) {
+      const player = centerOf(this.player);
+      const start = this.grid.toTile(player.x, player.y);
+      const blocked = new Set([...this.level.walls.map(tileKey), tileKey(this.level.gate), ...this.towers.keys(), key]);
+      if (!floodFill([start.col, start.row], blocked).has(tileKey(this.level.switchTile))) {
+        this.message = 'Lass den Zugang zum grünen Schalter frei.';
+        return;
+      }
     }
     const center = this.grid.toPixelCenter(col, row);
     const towerSize = this.grid.tileSize * 0.8;
@@ -573,6 +638,8 @@ class Game {
     tower.shotCooldown = 0;
     this.towers.set(key, tower);
     this.entities.push(tower);
+    this.gold -= TOWER_COST;
+    this.message = `Turm gebaut. −${TOWER_COST} Gold.`;
   }
 
   solids() {
@@ -587,63 +654,87 @@ class Game {
   }
 
   updateTowers(dt) {
-    const target = centerOf(this.enemy);
     for (const tower of this.towers.values()) {
       tower.shotCooldown = Math.max(0, tower.shotCooldown - dt);
+      if (tower.shotCooldown > 0) continue;
       const origin = centerOf(tower);
-      const distance = Math.hypot(target.x - origin.x, target.y - origin.y);
-      if (distance > this.grid.tileSize * 4 || tower.shotCooldown > 0) continue;
+      let nearest = this.grid.tileSize * TOWER_RANGE_TILES;
+      let target;
+      for (const enemy of this.enemies) {
+        if (!enemy.active || enemy.shielded) continue;
+        const center = centerOf(enemy);
+        const distance = Math.hypot(center.x - origin.x, center.y - origin.y);
+        if (distance <= nearest) {
+          nearest = distance;
+          target = enemy;
+        }
+      }
+      if (!target) continue;
       // Turmschuesse verfolgen den Gegner ohne Zeitlimit und ignorieren Mauern.
       this.projectiles.push({ x: origin.x - 3, y: origin.y - 3,
-        size: 6, owner: 'tower', life: Infinity });
+        size: 6, owner: 'tower', target, life: Infinity });
       tower.shotCooldown = 1;
     }
   }
 
   updateTowerShot(shot, dt) {
-    const target = centerOf(this.enemy);
+    if (!shot.target.active) {
+      shot.life = 0;
+      return;
+    }
+    const target = centerOf(shot.target);
     const origin = centerOf(shot);
     const dx = target.x - origin.x;
     const dy = target.y - origin.y;
     const distance = Math.hypot(dx, dy);
-    const step = 320 * dt; // Schneller als der Gegner (80 Pixel/Sekunde).
+    const step = 320 * dt;
     if (distance <= step) {
       // Am Ziel treffen, statt daran vorbeizufliegen oder durch null zu teilen.
       shot.life = 0;
       this.particles.burst(target.x, target.y, '#ff9b28');
-      this.damageEnemy();
+      this.damageEnemy(shot.target, shot.owner);
     } else {
       shot.x += dx / distance * step;
       shot.y += dy / distance * step;
     }
   }
 
-  damageEnemy() {
-    this.enemyHealth--;
-    if (this.enemyHealth === 0) {
+  damageEnemy(enemy, source) {
+    if (!enemy.active) return;
+    if (enemy.shielded) {
+      if (source !== 'player') return;
+      enemy.shielded = false;
+      this.message = 'Schild gebrochen. Jetzt können die Türme treffen.';
+      const center = centerOf(enemy);
+      this.particles.burst(center.x, center.y, '#4bbacf');
+    }
+    enemy.health--;
+    if (enemy.health === 0) {
+      enemy.active = false;
       this.score += 10;
-      this.message = 'Gegner besiegt! +10 Punkte. Ein neuer Gegner kommt.';
-      this.resetEnemy();
+      this.gold += enemy.type.gold;
+      this.message = `${enemy.type.name} besiegt. +${enemy.type.gold} Gold.`;
+    } else if (source === 'player' && enemy.type.retreats) {
+      enemy.brain.startRetreat();
+      this.message = 'Der Läufer weicht nach deinem Treffer zurück.';
     }
   }
 
-  resetEnemy() {
-    // Der naechste Gegner darf keine noch fliegenden Zielgeschosse erben.
-    for (const shot of this.projectiles) {
-      if (shot.owner === 'tower') shot.life = 0;
+  _resolveEscapes() {
+    for (const enemy of this.enemies) {
+      if (!enemy.active || enemy.brain.pathFollow.waypointIndex < this.enemyPath.length) continue;
+      enemy.active = false;
+      const center = centerOf(enemy);
+      this.particles.burst(center.x, center.y, '#db402d');
+      this._loseLife('Ein Gegner hat das Ziel erreicht. −1 Leben.');
+      if (this._roundFinished()) break;
     }
-    const start = this.grid.toPixelCenter(...this.enemyPath[0]);
-    this.enemy.x = start.x - this.enemy.size / 2;
-    this.enemy.y = start.y - this.enemy.size / 2;
-    this.enemy.savePreviousState();
-    this.enemyHealth = 3;
-    this.enemyBrain.pathFollow.waypointIndex = 1;
-    this.enemyBrain.state = 'march';
-    this.enemyBrain.cooldown = 0.8;
   }
 
   updateProjectiles(dt) {
+    const obstacles = this.solids();
     for (const shot of this.projectiles) {
+      if (this._roundFinished()) break;
       if (shot.life <= 0) continue;
       if (shot.owner === 'tower') {
         this.updateTowerShot(shot, dt);
@@ -654,18 +745,21 @@ class Game {
       for (let i = 0; i < steps && shot.life > 0; i++) {
         shot.x += shot.vx * dt / steps;
         shot.y += shot.vy * dt / steps;
-        const wall = this.solids().some(body => touches(shot, body));
-        const target = shot.owner === 'player' ? this.enemy : this.player;
-        const hit = !wall && touches(shot, target);
-        if (wall || hit) {
+        const wall = obstacles.some(body => touches(shot, body));
+        let target = null;
+        if (!wall && shot.owner === 'player') {
+          target = this.enemies.find(enemy => enemy.active && touches(shot, enemy));
+        } else if (!wall && touches(shot, this.player)) {
+          target = this.player;
+        }
+        if (wall || target) {
           shot.life = 0;
           this.particles.burst(shot.x, shot.y, wall ? '#8795a1' : '#ff9b28');
-          if (hit && shot.owner === 'player') {
-            this.damageEnemy();
-          } else if (hit && this.invulnerable <= 0) {
-            this.health--;
+          if (target && shot.owner === 'player') {
+            this.damageEnemy(target, shot.owner);
+          } else if (target && this.invulnerable <= 0) {
             this.invulnerable = 1;
-            this.message = this.health > 0 ? 'Getroffen! Nutze die Mauern als Deckung.' : 'Besiegt – R startet neu.';
+            this._loseLife('Getroffen! Nutze die Mauern als Deckung.');
           }
         }
       }
@@ -675,7 +769,7 @@ class Game {
 
   update(dt) {
     this.particles.update(dt);
-    if (this.health <= 0) return;
+    if (this._roundFinished()) return;
     this.invulnerable = Math.max(0, this.invulnerable - dt);
     for (const entity of this.entities) {
       entity.savePreviousState();
@@ -685,18 +779,31 @@ class Game {
       if (item.collected || !touches(this.player, item)) continue;
       item.collected = true;
       this.score += 5;
+      this.gold += 5;
       const center = centerOf(item);
       this.particles.burst(center.x, center.y, '#16a085');
-      this.message = 'Kristall aufgenommen! +5 Punkte.';
+      this.message = 'Kristall eingesammelt. +5 Gold.';
     }
     if (!this.switch.active && touches(this.player, this.switch)) {
       this.switch.active = true;
       this.gate.open = true;
-      this.message = 'Schalter aktiviert: Das Tor ist offen.';
       this.particles.burst(this.switch.x + 12, this.switch.y + 12, '#16a085');
+      this._startWave(3);
     }
-    this.updateTowers(dt);
-    this.updateProjectiles(dt);
+    if (this.phase === 'setup') {
+      this.updateProjectiles(dt);
+      return;
+    }
+    this._resolveEscapes();
+    if (!this._roundFinished()) {
+      this.updateTowers(dt);
+      this.updateProjectiles(dt);
+    }
+    this.enemies = this.enemies.filter(enemy => enemy.active);
+    this.entities = this.entities.filter(entity => entity.active !== false);
+    if (this._roundFinished()) return;
+
+    this._updateWave(dt);
   }
 
   render(alpha, renderDt = 0) {
@@ -709,6 +816,17 @@ class Game {
       this.ctx.fillRect(col * tileSize, row * tileSize, tileSize, tileSize);
     }
     this.grid.draw(this.ctx);
+    for (const [tile, label, color] of [
+      [this.enemyPath[0], 'START', '#854d32'],
+      [this.enemyPath.at(-1), 'ZIEL', '#a63438'],
+    ]) {
+      const { x, y } = this.grid.toPixelCenter(...tile);
+      this.ctx.fillStyle = color;
+      this.ctx.fillRect(x - tileSize / 2 + 2, y - tileSize / 2 + 2, tileSize - 4, tileSize - 4);
+      this.ctx.fillStyle = '#fff';
+      this.ctx.font = 'bold 9px monospace';
+      this.ctx.fillText(label, x - label.length * 2.7, y + 3);
+    }
     for (const wall of this.walls) {
       this.ctx.fillStyle = '#526473';
       this.ctx.fillRect(wall.x, wall.y, wall.size, wall.size);
@@ -736,26 +854,74 @@ class Game {
       this.ctx.lineTo(item.x, item.y + 8);
       this.ctx.fill();
     }
-    for (const entity of this.entities) entity.render(this.ctx, alpha, renderDt);
+    const renderAlpha = this._roundFinished() ? 1 : alpha;
+    for (const entity of this.entities) entity.render(this.ctx, renderAlpha, renderDt);
     for (const shot of this.projectiles) {
       this.ctx.fillStyle = shot.owner === 'tower' ? '#ff7a18' :
         shot.owner === 'player' ? '#245ac4' : '#db402d';
       this.ctx.fillRect(shot.x, shot.y, shot.size, shot.size);
     }
     this.particles.render(this.ctx); // Effekte ueber Welt/Figuren, unter dem HUD.
-    this.ctx.fillStyle = this.enemyBrain.state === 'attack' ? '#c8102e' : '#263238';
-    this.ctx.font = '11px monospace';
-    this.ctx.fillText(`${this.enemyBrain.state} ${this.enemyHealth}/3`, this.enemy.x, this.enemy.y - 6);
+    for (const enemy of this.enemies) {
+      const x = enemy.prevX + (enemy.x - enemy.prevX) * renderAlpha;
+      const y = enemy.prevY + (enemy.y - enemy.prevY) * renderAlpha;
+      this.ctx.fillStyle = '#263238';
+      this.ctx.fillRect(x, y - 5, enemy.size, 3);
+      this.ctx.fillStyle = enemy.brain.state === 'attack' ? '#c8102e' : '#53a552';
+      this.ctx.fillRect(x, y - 5, enemy.size * enemy.health / enemy.type.health, 3);
+      if (enemy.brain.state === 'retreat') {
+        this.ctx.fillStyle = '#663681';
+        this.ctx.font = 'bold 15px system-ui';
+        this.ctx.fillText('↶', x + enemy.size / 2 - 7, y - 8);
+      }
+      if (enemy.shielded) {
+        this.ctx.strokeStyle = '#14859e';
+        this.ctx.lineWidth = 2;
+        this.ctx.strokeRect(x - 1, y, enemy.size + 2, enemy.size);
+      }
+    }
     const aim = centerOf(this.player);
     this.ctx.strokeStyle = '#c8102e';
     this.ctx.beginPath();
     this.ctx.moveTo(aim.x, aim.y);
     this.ctx.lineTo(aim.x + this.facing.x * 23, aim.y + this.facing.y * 23);
     this.ctx.stroke();
-    this._renderDebugOverlay();
-    const status = `Leben: ${this.health}/5 · Punkte: ${this.score} · Tor: ${this.gate.open ? 'offen' : 'zu'} · ${this.message}`;
+    if (this.showDebug) this._renderDebugOverlay();
+    if (this._roundFinished()) this._renderOutcome();
+    this._renderStatus();
+  }
+
+  _renderStatus() {
+    const levelStatus = `Seed ${this.level.seed}${this.level.usedFallback ? ' (Ersatzkarte)' : ''}`;
+    const wave = this.wave === 0 ? 'Vorbereitung' : `Welle ${this.wave}/${WAVES.length}`;
+    const stats = `${levelStatus} · ${wave} · Leben ${this.health}/${PLAYER_HEALTH} · Gold ${this.gold} · Punkte ${this.score}`;
+    const statsElement = document.getElementById('roundStats');
+    if (statsElement.textContent !== stats) statsElement.textContent = stats;
+    let status = this.message;
+    if (this.phase === 'defending' && this.remainingToSpawn === WAVES[this.wave - 1].types.length) {
+      status = `Welle ${this.wave} startet in ${Math.ceil(this.spawnTimer)} s. ${this.message}`;
+    }
     const statusElement = document.getElementById('status');
     if (statusElement.textContent !== status) statusElement.textContent = status;
+  }
+
+  _renderOutcome() {
+    const ctx = this.ctx;
+    const x = this.grid.width / 2;
+    const y = this.grid.height / 2;
+    const won = this.phase === 'won';
+    ctx.save();
+    ctx.fillStyle = 'rgba(22, 30, 36, 0.78)';
+    ctx.fillRect(0, 0, this.grid.width, this.grid.height);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = won ? '#b3e39c' : '#ffb5a4';
+    ctx.font = 'bold 36px system-ui';
+    ctx.fillText(won ? 'Gewonnen!' : 'Game Over', x, y - 12);
+    ctx.fillStyle = '#fff';
+    ctx.font = '16px system-ui';
+    ctx.fillText(`${this.message}  ·  ${this.score} Punkte`, x, y + 20);
+    ctx.fillText('R oder Neustart für eine neue Runde', x, y + 48);
+    ctx.restore();
   }
 
   _renderDebugOverlay() {
@@ -801,14 +967,24 @@ class Game {
 document.addEventListener('DOMContentLoaded', () => {
   const canvas = document.getElementById('gameCanvas');
   if (!canvas) throw new Error('Canvas mit der ID "gameCanvas" wurde nicht gefunden.');
-  const cols = 16;
-  const rows = 10;
-  const tileSize = 40;
-  const gridSizeElement = document.getElementById('gridSize');
-  const tileSizeElement = document.getElementById('tileSize');
-  if (gridSizeElement) gridSizeElement.textContent = `${cols}×${rows}`;
-  if (tileSizeElement) tileSizeElement.textContent = `${tileSize}`;
-  const game = new Game({ canvas, cols, rows, tileSize });
+  const game = new Game({ canvas });
+  const form = document.getElementById('levelForm');
+  const seedInput = document.getElementById('levelSeed');
+  const restart = document.getElementById('restartRound');
+  seedInput.value = game.level.seed;
+  form.addEventListener('keydown', event => event.stopPropagation());
+  form.addEventListener('focusin', () => game.keys.clear());
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (!seedInput.reportValidity()) return;
+    game.setSeed(seedInput.valueAsNumber);
+    seedInput.value = game.level.seed;
+    canvas.focus({ preventScroll: true });
+  });
+  restart.addEventListener('click', () => {
+    game._createScene();
+    canvas.focus({ preventScroll: true });
+  });
   game.init();
   window.__game = game;
 });

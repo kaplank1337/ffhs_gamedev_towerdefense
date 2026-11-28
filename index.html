@@ -3,77 +3,110 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Tower Defense – PVA 3</title>
+  <title>Tower Defense – PVA 4</title>
   <style>
-    html,
-    body {
-      height: 100%;
-      margin: 0;
-      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    }
+    * { box-sizing: border-box; }
 
     body {
-      background: #f5f5f5;
+      margin: 0;
+      background: #172329;
+      color: #ebf0ed;
+      font-family: system-ui, sans-serif;
     }
 
     .app {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      min-height: 100%;
-      flex-direction: column;
-      gap: 16px;
-      padding: 16px;
-      box-sizing: border-box;
+      width: min(calc(100% - 28px), 680px);
+      margin: 26px auto;
+      display: grid;
+      gap: 12px;
     }
 
-    #gameCanvas {
-      background: #eef2f3;
-      border: 2px solid #333;
-      border-radius: 6px;
+    h1 { margin: 0; font-size: clamp(1.65rem, 5vw, 2.2rem); }
+    p { margin: 0; }
+    header p { margin-top: 4px; color: #cdd8d3; }
+
+    .board {
+      border: 2px solid #5a7573;
+      border-radius: 10px;
+    }
+
+    canvas {
       display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 8px;
+      background: #eef2f3;
       touch-action: none;
     }
 
-    .controls {
-      max-width: 616px;
-      background: rgba(255, 255, 255, 0.95);
+    .panel {
+      background: #25363e;
       padding: 10px 12px;
-      border-radius: 6px;
-      font-size: 13px;
-      color: #222;
-      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+      border-radius: 8px;
     }
+
+    #roundStats { font-weight: 700; color: #ffe2a3; }
+    #status { min-height: 1.5em; color: #cdd8d3; }
+
+    .toolbar, .level-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .toolbar { justify-content: space-between; }
+    form { margin: 0; }
+
+    button, input {
+      font: inherit;
+      color: inherit;
+      padding: 6px 9px;
+      border-radius: 5px;
+      border: 1px solid #68817f;
+    }
+
+    #levelSeed {
+      width: 8.5em;
+      background: #172329;
+    }
+
+    button { cursor: pointer; background: #34555a; }
+    button:hover { background: #43696e; }
+    :focus-visible { outline: 2px solid #ffe2a3; outline-offset: 2px; }
+    .controls { font-size: 0.875rem; color: #cdd8d3; line-height: 1.55; }
   </style>
 </head>
 
 <body>
-  <div class="app">
-    <h1 style="font-size:22px;margin:0">Tower Defense · PVA 3</h1>
-    <canvas id="gameCanvas" width="640" height="400" aria-label="Spielbrett"></canvas>
-  <p id="status" style="max-width:640px;margin:0" aria-live="polite"></p>
-
-  <div class="controls">
-    Grid:
-    <strong id="gridSize">--</strong>
-    <br>
-    Tile size:
-    <strong id="tileSize">--</strong>
-    px
-    <br><br>
-    Steuerung:
-    <br>
-    WASD / Pfeiltasten halten: bewegen · Leertaste: schiessen · R: Neustart
-    <br><br>
-    Klick:
-    <br>
-    Turm platzieren / entfernen · feuert automatisch innerhalb von 4 Feldern.
-    <br>Orange Turmschüsse verfolgen ihr Ziel und fliegen durch Hindernisse.
-    <br>Grüne Kristalle sammeln · S betreten: Tor öffnen · Mauern als Deckung nutzen.
-    <br>Der Gegner schiesst bei Sichtkontakt. Sein Zustand steht über der Figur.
-  </div>
-
-  </div>
+  <main class="app">
+    <header>
+      <h1>Tower Defense</h1>
+      <p>Öffne das Tor und verteidige das Ziel über drei Wellen.</p>
+    </header>
+    <section class="panel" aria-label="Spielstand">
+      <p id="roundStats"></p>
+      <p id="status" aria-live="polite"></p>
+    </section>
+    <div class="board">
+      <canvas id="gameCanvas" width="640" height="400" tabindex="0" aria-label="Spielbrett"></canvas>
+    </div>
+    <div class="toolbar panel">
+      <form id="levelForm" class="level-controls">
+        <label for="levelSeed">Seed</label>
+        <input id="levelSeed" type="number" min="0" max="4294967295" step="1" required>
+        <button type="submit">Karte erzeugen</button>
+      </form>
+      <button id="restartRound" type="button">Neustart</button>
+    </div>
+    <div class="controls">
+      <p><kbd>WASD</kbd> oder Pfeiltasten bewegen · <kbd>Leertaste</kbd> schiesst · <kbd>R</kbd> startet neu · <kbd>G</kbd> zeigt Debug-Werte.</p>
+      <p>Ein Klick baut für 10 Gold oder entfernt einen Turm. Kristalle und besiegte Gegner geben Gold.</p>
+      <p>Betritt den grünen Schalter «S», wenn du bereit bist. Jeder Gegner am Ziel kostet ein Leben.</p>
+      <p>Grüne Plünderer schiessen bei Sichtkontakt. Violette Läufer weichen nach einem überlebten Spielertreffer kurz zurück. Ein eigener Treffer bricht den blauen Schild der Wachen.</p>
+    </div>
+  </main>
+  <script defer src="./level.js"></script>
   <script defer src="./game.js"></script>
 </body>
 </html>
