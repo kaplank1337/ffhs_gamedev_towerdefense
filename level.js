@@ -21,11 +21,23 @@ function tileKey([col, row]) {
   return `${col},${row}`;
 }
 
+//prüt ob es immernoch auf der Karte ist
 function inLevel([col, row]) {
   return Number.isInteger(col) && Number.isInteger(row) &&
     col >= 0 && col < LEVEL_COLS && row >= 0 && row < LEVEL_ROWS;
 }
 
+
+// Erzeugt einen Pfad, der die angegebenen Ecken verbindet. Die Ecken müssen in der Reihenfolge angegeben werden, in der sie verbunden werden sollen.
+//
+/* Spalte 0  1  2  3  4  5  6  7  8  9
+Zeile 0   ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+Zeile 1   S  →  →  →  →  →  A  ·  ·  ·
+Zeile 2   ·  ·  ·  ·  ·  ·  ↓  ·  ·  ·
+Zeile 3   ·  ·  ·  ·  ·  ·  B  ·  ·  ·
+Zeile 4   ·  ·  C  ←  ←  ←  ←  ·  ·  ·
+Zeile 5   ·  ·  ↓  ·  ·  ·  ·  ·  ·  ·
+Zeile 6   ·  ·  D  →  →  →  →  →  →  Z*/
 function pathFromCorners(corners) {
   let [col, row] = corners[0];
   const path = [[col, row]];
@@ -39,6 +51,7 @@ function pathFromCorners(corners) {
   return path;
 }
 
+//Erstellt Kandidatenlevel mit Pfad, Spielerstart, Tor, Schalter, Wänden und Aufsammelobjekten. Die Positionen werden zufällig gewählt, aber es wird nicht überprüft, ob das Level spielbar ist.
 function createLevelCandidate(random) {
   const roll = (min, max) => min + Math.floor(random() * (max - min + 1));
   const top = roll(2, 3);
@@ -71,6 +84,7 @@ function createLevelCandidate(random) {
   return { path, playerStart, gate, switchTile, walls, pickups };
 }
 
+// Gibt die Menge der erreichbaren Kacheln zurück, ausgehend von der Startkachel und unter Berücksichtigung der blockierten Kacheln.
 function floodFill(start, blocked) {
   const visited = new Set();
   if (!inLevel(start) || blocked.has(tileKey(start))) return visited;
@@ -89,9 +103,11 @@ function floodFill(start, blocked) {
   return visited;
 }
 
+//Berechnet FLuglinienabstand zwischen zwei Kacheln. Die Kacheln müssen innerhalb des Levels liegen.
 function tileDistance(a, b) {
   return Math.hypot(a[0] - b[0], a[1] - b[1]);
 }
+
 
 function isPlayableLevel(level) {
   const { path, playerStart, gate, switchTile, walls, pickups } = level;
@@ -134,6 +150,7 @@ function isPlayableLevel(level) {
   }
   return false;
 }
+
 
 function generateLevel(seed) {
   if (!Number.isInteger(seed) || seed < 0 || seed > 0xFFFFFFFF) {
